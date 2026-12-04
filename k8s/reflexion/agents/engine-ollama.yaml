@@ -1,0 +1,57 @@
+# Reflexion Engine — Avirka-EN Actor (Warble Cloud internal LLM)
+# Uses Avirka-EN hosted in the avirka namespace via the OpenAI-compatible API wrapper.
+# Air-gapped / private cloud variant — no external LLM API calls.
+apiVersion: warble.io/v1alpha1
+kind: WarbleApp
+metadata:
+  name: reflexion-engine-ollama
+  namespace: warble-system
+  labels:
+    warble.io/agent: reflexion-engine
+    warble.io/llm-provider: ollama
+spec:
+  stack: reflexion
+  image: warbleoss.azurecr.io/reflexion-engine:latest
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  ingress:
+    enabled: true
+    host: reflexion.frakma.io
+    tlsEnabled: true
+  env:
+    - name: LLM_PROVIDER
+      value: ollama
+    - name: AVIRKA_API_HOST
+      value: "http://avirka-api.avirka.svc.cluster.local"
+    - name: REFLEXION_INCIDENT_TIMEOUT_S
+      value: "360"
+    - name: REFLEXION_SHADOW_MODE
+      value: "false"
+    - name: OLLAMA_MODEL
+      value: "avirka-en:latest"
+    - name: GOOGLE_CLOUD_PROJECT
+      valueFrom:
+        secretKeyRef:
+          name: reflexion-secrets
+          key: GOOGLE_CLOUD_PROJECT
+    - name: POSTGRES_DSN
+      valueFrom:
+        secretKeyRef:
+          name: reflexion-secrets
+          key: DATABASE_URL
+    - name: QDRANT_HOST
+      valueFrom:
+        secretKeyRef:
+          name: reflexion-secrets
+          key: QDRANT_HOST
+    - name: QDRANT_PORT
+      valueFrom:
+        secretKeyRef:
+          name: reflexion-secrets
+          key: QDRANT_PORT

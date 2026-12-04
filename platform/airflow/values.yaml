@@ -1,0 +1,177 @@
+# Apache Airflow — KubernetesExecutor + GitSync
+# helm repo add apache-airflow https://airflow.apache.org
+# helm install airflow apache-airflow/airflow -n airflow --create-namespace -f values.yaml
+
+airflowVersion: "3.1.8"
+defaultAirflowRepository: apache/airflow
+defaultAirflowTag: "3.1.8"
+
+executor: KubernetesExecutor
+
+# GitSync: DAGs pulled from warble-oss repo /dags directory
+dags:
+  gitSync:
+    enabled: true
+    repo: [private repository — link omitted]
+    branch: main
+    rev: HEAD
+    depth: 1
+    subPath: dags
+    period: 60s
+    credentialsSecret: airflow-git-secret
+
+config:
+  core:
+    dags_are_paused_at_creation: "True"
+    load_examples: "False"
+    parallelism: "64"
+    max_active_tasks_per_dag: "32"
+  kubernetes_executor:
+    namespace: airflow
+    worker_container_repository: apache/airflow
+    worker_container_tag: "3.1.8"
+    delete_worker_pods: "True"
+    delete_worker_pods_on_failure: "False"
+  logging:
+    # Remote logging was configured to ship task logs to Azure Blob via
+    # the `azure_blob_storage` Airflow connection — but that connection
+    # was never created in this cluster's Airflow connections store.
+    # The KubernetesExecutor worker crashes in _configure_logging before
+    # it can run task code, exit 1, no helpful message. Every DAG fails.
+    #
+    # Disabled until a real connection is provisioned. To re-enable:
+    #   1. Create the wasb connection: airflow connections add
+    #      azure_blob_storage --conn-type wasb --conn-login <storage-account-name>
+    #      --conn-password <storage-account-key>
+    #   2. Flip remote_logging back to "True" + restore the two lines below.
+    remote_logging: "False"
+    # remote_base_log_folder: "wasb://airflow-logs@warbleosstate.blob.core.windows.net/"
+    # remote_log_conn_id: azure_blob_storage
+
+# Use shared in-cluster PostgreSQL (warble-system)
+data:
+  metadataSecretName: airflow-postgres-secret
+  resultBackendSecretName: airflow-broker-url
+
+# Disable bundled PostgreSQL — using shared warble-system PostgreSQL
+postgresql:
+  enabled: false
+
+redis:
+  enabled: false
+
+# Skip helm hook jobs — create user manually after install
+createUserJob:
+  useHelmHooks: false
+  applyCustomEnv: false
+
+migrateDBJob:
+  useHelmHooks: false
+  applyCustomEnv: false
+
+webserver:
+  replicas: 1
+  defaultUser:
+    enabled: false
+  service:
+    type: ClusterIP
+  # Airflow 3 has no webserver Deployment (the chart renders `apiServer`
+  # instead), and chart 1.20.0's schema rejects `webserver.envFrom` (#96).
+  # The Dex client secret and the FAB config now live under `apiServer`
+  # below.
+
+# Airflow 3: the UI/API runs in the api-server. The Dex client secret comes
+# from the `airflow-oauth-secrets` Secret (ESO-synced from AKV
+# `DEX-AIRFLOW-CLIENT-SECRET`, see external-secret.yaml) and is read by the
+# FAB config below as $DEX_AIRFLOW_CLIENT_SECRET.
+apiServer:
+  env:
+    - name: DEX_AIRFLOW_CLIENT_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: airflow-oauth-secrets
+          key: DEX_AIRFLOW_CLIENT_SECRET
+  # FAB config (AUTH_TYPE = AUTH_OAUTH + Dex provider). The chart writes
+  # this string to webserver_config.py in the api-server pod. It used to be
+  # a top-level `webserverConfig:` key, which chart 1.20.0 never reads.
+  #
+  # Group → role mapping: anyone in @warble-engineering gets Op,
+  # @warble-leadership gets Admin, everyone else with @warblecloud.com
+  # email gets Viewer. Customise via AUTH_ROLES_MAPPING in the config.
+  apiServerConfig: |
+    import os
+    from flask_appbuilder.security.manager import AUTH_OAUTH
+
+    basedir = os.path.abspath(os.path.dirname(__file__))
+
+    AUTH_TYPE = AUTH_OAUTH
+    AUTH_USER_REGISTRATION = True
+    AUTH_USER_REGISTRATION_ROLE = "Viewer"
+    AUTH_ROLES_SYNC_AT_LOGIN = True
+
+    # Map Google Workspace groups (claim `groups`) → Airflow roles.
+    AUTH_ROLES_MAPPING = {
+        "warble-leadership@warblecloud.com": ["Admin"],
+        "warble-engineering@warblecloud.com": ["Op"],
+    }
+
+    OAUTH_PROVIDERS = [
+        {
+            "name": "dex",
+            "icon": "fa-key",
+            "token_key": "access_token",
+            "remote_app": {
+                "client_id": "airflow",
+                "client_secret": os.environ.get("DEX_AIRFLOW_CLIENT_SECRET", ""),
+                "api_base_url": "https://dex.frakma.io",
+                "client_kwargs": {"scope": "openid email profile groups"},
+                "request_token_url": None,
+                "access_token_url": "https://dex.frakma.io/token",
+                "authorize_url": "https://dex.frakma.io/auth",
+                "jwks_uri": "https://dex.frakma.io/keys",
+            },
+        },
+    ]
+
+ingress:
+  web:
+    enabled: true
+    ingressClassName: nginx
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+    hosts:
+      - name: airflow.frakma.io
+        tls:
+          enabled: true
+          secretName: frakma-io-wildcard-tls
+      # Friendly alias for the training pipeline's control plane — same
+      # Dex-gated Airflow UI, second hostname. "Playground" for
+      # avirka_train/RunPod training runs (warble-runpod).
+      - name: play.frakma.io
+        tls:
+          enabled: true
+          secretName: frakma-io-wildcard-tls
+
+scheduler:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+workers:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  nodeSelector:
+    warble.io/pool: workload
+
+nodeSelector:
+  warble.io/pool: workload

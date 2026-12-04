@@ -1,0 +1,76 @@
+---
+# Live play.frakma.io object on GKE ${GKE_CLUSTER} (project REPLACE_ME_GCP_PROJECT).
+# Ingress is NOT defined here. play.frakma.io is already a rule on Ingress
+# warble-demo in namespace warbleoss, backed by Service play-frakma-proxy.
+# That proxy forwards / to this Service and keeps /healthz and /status/*.
+# Do not add a second Ingress or DNS record for play.frakma.io.
+#
+# reflexion-play / phoenix-play.frakma.io (#135): see
+# ingress-play-subhosts-patch.json and play-subhosts-proxy.yaml. Those are
+# review artifacts for merging into warble-demo / play-frakma-proxy. Do not
+# apply them without live-change approval. docs/play-subhosts.md has the runbook.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: play-frakma
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: play-frakma-web
+  namespace: play-frakma
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: play-frakma-web
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+  template:
+    metadata:
+      labels:
+        app: play-frakma-web
+    spec:
+      containers:
+        - name: web
+          # Full git commit SHA. The deploy workflow sets this with kubectl set image.
+          # Do not apply this placeholder over the live Deployment.
+          image: us-central1-docker.pkg.dev/REPLACE_ME_GCP_PROJECT/warble/play-web:git-sha
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: play-frakma-web
+  namespace: play-frakma
+spec:
+  type: ClusterIP
+  selector:
+    app: play-frakma-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80

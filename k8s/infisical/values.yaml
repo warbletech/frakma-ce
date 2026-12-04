@@ -1,0 +1,45 @@
+infisical:
+  replicaCount: 1
+  kubeSecretRef: "infisical-secrets"
+  resources:
+    requests:
+      cpu: 150m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+postgresql:
+  enabled: true
+  fullnameOverride: "postgresql"
+  auth:
+    username: infisical
+    # Supply via an existing Secret (keys: password or postgres-password).
+    #   kubectl -n <ns> create secret generic infisical-postgres --from-literal=password=$(openssl rand -base64 32)
+    existingSecret: infisical-postgres
+    # password:  # do not commit
+    database: infisicalDB
+  primary:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+redis:
+  enabled: true
+  fullnameOverride: "redis"
+  usePassword: true
+  # Supply via existing Secret or --set redis.password. Do not commit a value.
+  existingSecret: infisical-redis
+  # password:  # do not commit
+  master:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi

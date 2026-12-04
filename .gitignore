@@ -1,0 +1,56 @@
+# OpenTofu / Terraform
+.tofu/
+.terraform/
+.tofu.lock.hcl
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.backup
+*.tfplan
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.tofurc
+.terraformrc
+tofu.rc
+terraform.rc
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.pfx
+kubeconfig
+kubeconfig.yaml
+*-kubeconfig
+.env
+.env.*
+secrets.yaml
+secrets.yml
+
+# Helm
+charts/
+*.tgz
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/settings.json
+.idea/
+
+# Go operator build artifacts
+bin/
+vendor/
+web/dist/
+web/node_modules/
+play-web/dist/
+play-web/node_modules/
+gha-creds-*.json
+
+# Local cloud credentials and subscription IDs
+terraform.tfvars
+*.auto.tfvars

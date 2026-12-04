@@ -1,0 +1,45 @@
+{
+  "_note": "Status is an example snapshot. 'live' means a publicly reachable URL; 'running' means the pod is healthy in-cluster and the public route is still pending; 'coming-soon' means it is not running. Update this file when state changes. Do not list private issue links.",
+  "services": [
+    {
+      "id": "reflexion-engine",
+      "name": "reflexion-engine",
+      "issue": "[private repository \u2014 link omitted]",
+      "description": "Agent reflexion service (Postgres + Redis backed) deployed to the ${GKE_CLUSTER} GKE cluster.",
+      "status": "running",
+      "url": "https://reflexion-play.frakma.io/"
+    },
+    {
+      "id": "phoenix",
+      "name": "Arize Phoenix",
+      "issue": "[private repository \u2014 link omitted]",
+      "description": "Open-source LLM observability and tracing UI (OTLP on 4317/4318).",
+      "status": "running",
+      "url": "https://phoenix-play.frakma.io/"
+    },
+    {
+      "id": "qdrant",
+      "name": "Qdrant",
+      "issue": "[private repository \u2014 link omitted]",
+      "description": "Vector database backing the demo. Cluster-internal only; it is not exposed publicly.",
+      "status": "running",
+      "url": null
+    },
+    {
+      "id": "warble-cli",
+      "name": "warble-cli",
+      "issue": null,
+      "description": "Single Go binary to deploy, build, scan and cost Warble v3.0 stacks. Its source repo is private; a public release is not published yet.",
+      "status": "coming-soon",
+      "url": null
+    },
+    {
+      "id": "starling-ex",
+      "name": "Starling EX",
+      "issue": "[private repository \u2014 link omitted]",
+      "description": "CRD + controller for Starling workloads. The CRD is installed; the controller is not running yet.",
+      "status": "coming-soon",
+      "url": null
+    }
+  ]
+}

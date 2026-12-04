@@ -1,0 +1,97 @@
+# Argo CD — warble-oss platform
+# helm repo add argo https://argoproj.github.io/argo-helm
+# helm install argocd argo/argo-cd -n argocd --create-namespace -f values.yaml
+
+global:
+  domain: argocd.frakma.io
+
+configs:
+  params:
+    server.insecure: false
+  cm:
+    url: https://argocd.frakma.io
+    admin.enabled: "true"
+    # OIDC via Dex (warble-oss/platform/argocd/apps/dex.yaml). The client
+    # `argocd` and its secret `ARGOCD_CLIENT_SECRET` are pre-declared on the
+    # Dex side. The corresponding secret value must be present in the
+    # `argocd-secret` Secret under key `oidc.dex.clientSecret`; populate it
+    # the same way dex-secrets is populated (manual `az keyvault secret show`
+    # for now — ESO migration is follow-up #189).
+    oidc.config: |
+      name: Dex
+      issuer: https://dex.frakma.io
+      clientID: argocd
+      clientSecret: $oidc.dex.clientSecret
+      requestedScopes:
+        - openid
+        - profile
+        - email
+        - groups
+      requestedIDTokenClaims:
+        groups:
+          essential: true
+      # Some Dex flows omit `groups` from the ID token even when requested
+      # (the claim then has to be fetched from /userinfo). Setting this true
+      # makes ArgoCD pull groups from /userinfo so RBAC keeps working.
+      enableUserInfoGroups: true
+      logoutURL: https://dex.frakma.io/logout
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil then
+        if obj.status.health ~= nil then
+          hs.status = obj.status.health.status
+          if obj.status.health.message ~= nil then
+            hs.message = obj.status.health.message
+          end
+        end
+      end
+      return hs
+  # Map Google Workspace group claims to ArgoCD roles. Adjust as needed —
+  # this is a conservative default that gives @warblecloud.com domain users
+  # readonly across all projects; explicit admin needs the `argocd-admins`
+  # Google group.
+  rbac:
+    policy.default: role:readonly
+    policy.csv: |
+      g, argocd-admins@warblecloud.com, role:admin
+    scopes: "[groups, email]"
+
+## We use an EXTERNAL Dex (warble-oss/platform/argocd/apps/dex.yaml,
+## https://dex.frakma.io) as the OIDC provider — wired via configs.cm.oidc.config
+## above — so the chart's bundled argocd-dex-server sidecar is dead weight.
+## Disable it.
+dex:
+  enabled: false
+
+server:
+  replicas: 2
+  ingress:
+    enabled: true
+    ingressClassName: nginx
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      nginx.ingress.kubernetes.io/ssl-passthrough: "true"
+      nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+    hosts:
+      - argocd.frakma.io
+    tls:
+      - secretName: argocd-tls
+        hosts:
+          - argocd.frakma.io
+
+repoServer:
+  replicas: 2
+
+applicationSet:
+  replicas: 2
+
+redis-ha:
+  enabled: true
+
+controller:
+  metrics:
+    enabled: true
+    serviceMonitor:
+      enabled: true

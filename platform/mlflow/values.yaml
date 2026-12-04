@@ -1,0 +1,68 @@
+# MLflow — experiment tracking + model registry
+# helm repo add community-charts https://community-charts.github.io/helm-charts
+# helm install mlflow community-charts/mlflow -n mlflow --create-namespace -f values.yaml
+
+replicaCount: 1
+
+image:
+  repository: burakince/mlflow
+  tag: "3.7.0"
+  pullPolicy: IfNotPresent
+
+backendStore:
+  databaseMigration: true
+  databaseConnectionCheck: true
+  postgres:
+    enabled: true
+    host: postgresql.warble-system.svc.cluster.local
+    port: 5432
+    database: mlflow
+    user: warble
+    # Provide the password via the existing Secret or MLflow env; do not commit a value.
+    #   kubectl -n mlflow create secret generic mlflow-db --from-literal=password=$(openssl rand -base64 32)
+    existingSecret: mlflow-db
+    # password:  # do not commit
+
+artifactRoot:
+  proxiedArtifactStorage: true
+  azureBlob:
+    enabled: true
+    storageAccount: warbleosstate
+    container: mlflow-artifacts
+    # Access key injected via secret below
+
+serviceAccount:
+  create: true
+
+service:
+  type: ClusterIP
+  port: 5000
+
+ingress:
+  # We do NOT use the chart's Ingress — Dex-gated front lives at
+  # platform/mlflow/oauth2-proxy/ingress.yaml and routes through
+  # oauth2-proxy. The legacy nginx basic-auth annotations + the
+  # `mlflow-basic-auth` Secret are retired by #190 PR-B.
+  enabled: false
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+nodeSelector:
+  warble.io/pool: workload
+
+# Azure Blob access key injected from secret (key name matches env var name)
+extraSecretNamesForEnvFrom:
+  - mlflow-azure-secret
+
+# MLflow 3.7 rejects requests whose Host header is not in this allowlist
+# (DNS-rebinding protection). The client's Host header includes the port,
+# so both bare hostname and host:port forms must be listed for in-cluster
+# trainers that hit http://mlflow.mlflow.svc.cluster.local:5000.
+extraEnvVars:
+  MLFLOW_SERVER_ALLOWED_HOSTS: "mlflow.frakma.io,mlflow.mlflow.svc.cluster.local,mlflow.mlflow.svc.cluster.local:5000,mlflow.mlflow.svc,mlflow.mlflow.svc:5000,mlflow,mlflow:5000,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000"

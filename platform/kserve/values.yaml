@@ -1,0 +1,22 @@
+# KServe — Kubernetes-native ML model serving (RawDeployment mode, no Istio/Knative).
+#
+# Helm values used today (kserve/kserve chart, v0.13+):
+#
+#   kserve:
+#     controller:
+#       deploymentMode: RawDeployment
+#       gateway:
+#         ingressGateway:
+#           className: nginx
+#         createGateway: false
+#         disableIstioVirtualHost: true
+#       service:
+#         type: ClusterIP
+#
+# Install order (see ./README.md for full procedure):
+#   1. cert-manager + ingress-nginx + AKS workload identity must be in place
+#   2. helm install kserve kserve/kserve -n kserve --values <chart-values>
+#   3. kubectl apply -f inferenceservice-config-patch.yaml   # raw-deployment ingress + cert-manager
+#   4. kubectl apply -f serving-runtimes.yaml                # huggingface / mlserver / sklearn defaults
+#   5. kubectl apply -f storage-azure.yaml                   # Azure Blob ClusterStorageContainer + WI SA
+#   6. kubectl apply -f smoke-test-nomic-embed.yaml          # smoke test

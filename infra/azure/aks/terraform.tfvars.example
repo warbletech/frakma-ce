@@ -1,0 +1,13 @@
+# Example values. Copy to terraform.tfvars (gitignored) or pass TF_VAR_* / -var.
+# Do not commit a real subscription ID.
+subscription_id     = ""  # required: export TF_VAR_subscription_id
+location            = "eastus"
+resource_group_name = "frakma-rg"
+cluster_name        = "frakma"
+kubernetes_version  = "1.35"
+environment         = "dev"
+system_node_count   = 3
+system_vm_size      = "Standard_D4s_v5"
+workload_vm_size    = "Standard_D8s_v5"
+gpu_vm_size         = "Standard_NC4as_T4_v3"
+acr_name            = "frakma"

@@ -1,0 +1,278 @@
+name: Deploy play-web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "play-web/**"
+      - "k8s/play-web/**"
+      - ".github/workflows/deploy-play-web.yml"
+  pull_request:
+    paths:
+      - "play-web/**"
+      - "k8s/play-web/**"
+      - ".github/workflows/deploy-play-web.yml"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: deploy rolls the image out; verify only checks the live origin
+        type: choice
+        options:
+          - deploy
+          - verify
+        default: deploy
+      overwrite:
+        description: replace play-frakma-web even when its live image is not play-web
+        type: boolean
+        default: false
+
+# Least privilege by default; jobs that need more ask for it themselves (#87).
+permissions:
+  contents: read
+
+concurrency:
+  group: play-web-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GAR_HOST: us-central1-docker.pkg.dev
+  GAR_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
+  GAR_REPOSITORY: warble
+  IMAGE_NAME: play-web
+  GKE_CLUSTER: ${{ secrets.GKE_CLUSTER }}
+  GKE_LOCATION: us-central1-a
+  K8S_NAMESPACE: play-frakma
+  K8S_DEPLOYMENT: play-frakma-web
+  K8S_CONTAINER: web
+  WIF_PROVIDER: projects/${{ secrets.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+  DEPLOY_SA: ${{ secrets.DEPLOY_SA }}
+
+jobs:
+  test:
+    name: Test and build play-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20"
+
+      - name: Syntax check
+        working-directory: play-web
+        run: |
+          node --check build.mjs
+          node --check test/page.test.mjs
+          node --check test/subhosts.test.mjs
+          node --check test/verify-live.test.mjs
+          node --check test/refuse-overwrite.test.mjs
+
+      - name: Test
+        working-directory: play-web
+        # verify-live.test.mjs needs bash. The image build runs npm test inside
+        # node:20-alpine, which has no bash, so that file stays out of npm test.
+        run: |
+          npm test
+          node --test test/verify-live.test.mjs
+          node --test test/refuse-overwrite.test.mjs
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Docker build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./play-web
+          push: false
+          load: false
+          provenance: false
+          sbom: false
+          tags: play-web:ci
+          build-args: ROUTES_LIVE=0
+          cache-from: type=gha,scope=play-web
+
+  publish:
+    name: Publish image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && inputs.mode != 'verify' }}
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.GAR_PROJECT }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+          token_format: access_token
+
+      - name: Log in to Artifact Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.GAR_HOST }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Image tag
+        id: meta
+        run: |
+          image="${GAR_HOST}/${GAR_PROJECT}/${GAR_REPOSITORY}/${IMAGE_NAME}:${GITHUB_SHA}"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${image}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./play-web
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.image }}
+          build-args: ROUTES_LIVE=0
+          cache-from: type=gha,scope=play-web
+          cache-to: type=gha,mode=max,scope=play-web
+
+  deploy:
+    name: Deploy to GKE
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: publish
+    if: ${{ github.ref == 'refs/heads/main' && needs.publish.result == 'success' }}
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.GAR_PROJECT }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+
+      - name: Set GKE context
+        run: |
+          gcloud container clusters get-credentials "$GKE_CLUSTER" \
+            --zone "$GKE_LOCATION" \
+            --project "$GAR_PROJECT"
+
+      - name: Roll out the immutable image
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          OVERWRITE_PLAY_WEB: ${{ github.event_name == 'workflow_dispatch' && inputs.overwrite && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          live="$(kubectl get deploy "$K8S_DEPLOYMENT" -n "$K8S_NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+          bash .github/scripts/refuse-play-web-overwrite.sh "$live" "${OVERWRITE_PLAY_WEB:-false}"
+          kubectl set image "deployment/${K8S_DEPLOYMENT}" \
+            "${K8S_CONTAINER}=${IMAGE}" \
+            -n "$K8S_NAMESPACE"
+          kubectl rollout status "deployment/${K8S_DEPLOYMENT}" \
+            -n "$K8S_NAMESPACE" \
+            --timeout=5m
+          ready="$(kubectl get deploy "$K8S_DEPLOYMENT" -n "$K8S_NAMESPACE" -o jsonpath='{.status.readyReplicas}')"
+          desired="$(kubectl get deploy "$K8S_DEPLOYMENT" -n "$K8S_NAMESPACE" -o jsonpath='{.spec.replicas}')"
+          actual="$(kubectl get deploy "$K8S_DEPLOYMENT" -n "$K8S_NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}')"
+          if [ "$ready" != "$desired" ] || [ -z "$ready" ] || [ "$actual" != "$IMAGE" ]; then
+            kubectl get pods -n "$K8S_NAMESPACE" -l app="$K8S_DEPLOYMENT" -o wide
+            echo "rollout check failed ready=${ready} desired=${desired}"
+            exit 1
+          fi
+
+      - name: Confirm the existing Ingress was not duplicated
+        run: |
+          set -euo pipefail
+          backend="$(kubectl get ingress warble-demo -n warbleoss -o jsonpath='{.spec.rules[?(@.host=="play.frakma.io")].http.paths[0].backend.service.name}')"
+          if [ "$backend" != "play-frakma-proxy" ]; then
+            echo "play.frakma.io backend is ${backend}"
+            exit 1
+          fi
+          count="$(kubectl get ingress -A -o json | jq '[.items[] | .spec.rules[]? | select(.host=="play.frakma.io")] | length')"
+          if [ "$count" != "1" ]; then
+            echo "expected one play.frakma.io ingress rule, found ${count}"
+            exit 1
+          fi
+
+      - name: Verify the live page through the in-cluster origin
+        # Cloudflare answers GitHub-hosted runner IPs with 403, so this does
+        # not curl the public hostname. The origin is Service
+        # warbleoss/play-frakma-proxy port 80, the backend of GCE Ingress
+        # warble-demo. There is no ingress-nginx controller Service here.
+        run: |
+          set -euo pipefail
+          bash .github/scripts/verify-play-web.sh
+          echo "### Live" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://play.frakma.io" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: \`${{ needs.publish.outputs.image }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Public edge check (informational)
+        # Not a gate: records what Cloudflare returns to this runner.
+        continue-on-error: true
+        run: |
+          curl -sS -o /dev/null -D - -A "warble-deploy-check/1.0 (+https://github.com/${GITHUB_REPOSITORY})" \
+            https://play.frakma.io/ | grep -iE '^(HTTP|server|cf-ray|cf-mitigated)' || true
+
+  verify:
+    name: Verify live origin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'verify'
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.GAR_PROJECT }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+
+      - name: Set GKE context
+        run: |
+          gcloud container clusters get-credentials "$GKE_CLUSTER" \
+            --zone "$GKE_LOCATION" \
+            --project "$GAR_PROJECT"
+
+      - name: Verify the live page through the in-cluster origin
+        run: bash .github/scripts/verify-play-web.sh
